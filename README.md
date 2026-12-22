@@ -27,8 +27,8 @@ and process control depend on Windows.
 
 1. **Choose a kit.** Select a project in the sidebar or use **Add kit** to register
    a kit folder. In **Benchmarks**, leave **Standard Kit** selected for Kit4. **Alternate Kit** runs Kit3.
-2. **Find a build.** Open **Builds** to search the catalog or import a local
-   executable or folder.
+2. **Add a build.** Open **Builds** and use **+ Add Build** with the address of its
+   repository, or import a local executable or folder. The page lists only builds you added.
    Each installed build has an NVIDIA heap selector. Auto uses 2048 MB on NVIDIA GPUs.
 3. **Set up the queue.** In **Benchmarks**, use **Add build** to add the first entry to an
    empty queue. Reorder entries with **Up** and **Down**, or pause entries
@@ -73,7 +73,6 @@ runs on Windows. A run also needs 8 GB free on C:.
 If a kit is paused, review its PAUSE file and free space before resuming.
 A full build can require considerably more.
 
-Selecting one catalog entry prefills **Add build** with its URL and revision.
 Enter your assigned actiVIty code for site runs.
 It appears in captures and results. **Both** runs Series S and Series X.
 Explicit queue choices take priority. **Show … fair settings** lists the
@@ -93,11 +92,10 @@ Permissions (Admin)** requests elevation to repair kit folders.
 
 ## Freecam
 
-Freecam uses [VIrage](https://github.com/VIrage-bench/VIrage), a separate GPL-3.0 tool. Dora does not contain or download it.
+Freecam uses [VIrage](https://github.com/VIrage-bench/VIrage), a separate tool. The release zip contains the official VIrage 0.7.3, unchanged, in the `virage` folder. Dora never downloads it.
 
-1. Download `virage-v0.7.3-win-x64.zip` from the VIrage releases page and unpack it.
-2. In Dora, open **Freecam**, choose **Choose VIrage folder** and pick that folder.
-3. Choose a build that is already built, the console settings and the frame rate cap, then press **Start flight**.
+1. Keep the `virage` folder beside `Dora-Bench.exe` and open **Freecam**. To use another copy of VIrage, press **Choose VIrage folder** and pick its folder.
+2. Choose a build that is already built, the console settings and the frame rate cap, then press **Start flight**.
 
 Dora clears only the freecam shader cache of that build, flies once to compile the shaders, then flies again and measures. Results and logs are saved in `freecam` in your build destination. Freecam results are separate from kit results and are never uploaded.
 
@@ -122,7 +120,6 @@ Screen readers can read and operate the app through Windows UI Automation and Li
 | Ctrl + 1 / 2 / 3 / 4 / 5 / 6 | Open Benchmarks, Builds, Results, Settings, Gates & Logs or Freecam, respectively |
 | Ctrl + Shift + H | Toggle high contrast |
 | F11 | Toggle fullscreen |
-| Ctrl + F | Focus the catalog search in Builds |
 | Ctrl + Shift + Page Up / Page Down | Switch to the previous or next theme |
 
 ## Files and settings
@@ -174,7 +171,7 @@ cargo build --locked --release -p bench-studio
 
 The release binary is `target/release/bench-studio` (`bench-studio.exe` on Windows).
 
-Release packages keep `kit4`, `kit3`, `activity-builds.json` and `assets` beside the binary. Pushing a `vX.Y.Z-rcN` tag publishes one. Release artifacts include the
+Release packages keep `kit4`, `kit3` and `assets` beside the binary. Pushing a `vX.Y.Z-rcN` tag publishes one. Release artifacts include the
 license, notices and an archive of the matching source with vendored Cargo packages.
 Extract that archive and run `cargo build --release --locked --offline` from its root
 with the platform build tools installed.

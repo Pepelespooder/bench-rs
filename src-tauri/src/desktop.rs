@@ -1,6 +1,6 @@
 mod flights;
 use crate::a11y::controls::{
-    button as control, check as checkbox, field as text_input, pick as pick_list, slide as slider,
+    button as control, field as text_input, pick as pick_list, slide as slider,
     toggle as toggler,
 };
 use crate::a11y::{Accessible, Kind};
@@ -31,7 +31,6 @@ const PAGES: [Page; 6] = [
 ];
 const MANUAL_GATE_NOTE: &str =
     "Static code-audit gates are verified manually; missing runtime counters do not fail a build.";
-const CATALOG_SEARCH_ID: &str = "catalog-search";
 const WINDOW_SIZE: Size = Size::new(1440.0, 900.0);
 const WINDOW_MIN_SIZE: Size = Size::new(1080.0, 700.0);
 const SPLASH_WINDOW_SIZE: Size = Size::new(380.0, 168.0);
@@ -40,7 +39,7 @@ const REGULAR_BUTTON_TEXT: f32 = 13.0;
 const KIT_BUTTON_TEXT: f32 = 12.0;
 const QUEUE_ROW_INSET: f32 = 13.0;
 // How wide table columns may spread. Raise or lower these to move the columns apart or together.
-const CATALOG_COLUMNS_MAX: f32 = 1050.0;
+const BUILD_COLUMNS_MAX: f32 = 1050.0;
 const QUEUE_COLUMNS_MAX: f32 = 820.0;
 const SELECT_TEXT: f32 = 13.0;
 const STATUS_TEXT: f32 = 13.5;
@@ -184,11 +183,6 @@ enum Message {
     QueueKit(String),
     Abort,
     OpenLogs,
-    Search(String),
-    Filter(String),
-    ToggleCatalog(String),
-    CatalogAdd,
-    CatalogQueue,
     Enqueue(String),
     Build(String),
     RunBuild(String),
@@ -270,9 +264,6 @@ struct Studio {
     graph_cache: Mutex<Option<(String, Option<Arc<GraphData>>)>>,
     logs: Vec<String>,
     queue_selected: HashSet<String>,
-    catalog_search: String,
-    catalog_filter: String,
-    catalog_selected: HashSet<String>,
     queue_profile: String,
     queue_kit: String,
     result_id: Option<String>,
@@ -500,16 +491,13 @@ impl Studio {
             backend,
             host,
             events,
+            status: data[crate::LOAD_ERROR].as_str().unwrap_or("Ready").into(),
             data,
             page: Page::Benchmarks,
-            status: "Ready".into(),
             status_seen: ("Ready".into(), Instant::now()),
             graph_cache: Mutex::new(None),
             logs: Vec::new(),
             queue_selected: HashSet::new(),
-            catalog_search: String::new(),
-            catalog_filter: "all".into(),
-            catalog_selected: HashSet::new(),
             queue_profile: "both".into(),
             queue_kit: "standard".into(),
             result_id: None,
@@ -611,7 +599,6 @@ impl Studio {
             self.flights.data=Value::Null;
             self.flights.generation+=1;
             self.settings.clear();
-            self.catalog_selected.clear();
             self.dirty_settings.clear();
             self.manifest_expanded = false;
             self.manifest = None;
@@ -707,7 +694,8 @@ impl Studio {
     fn reload(&mut self) {
         let previous_art_context = self.art_context();
         self.data = crate::load_project_state(&self.backend);
-        if let Some(status) = self.data["status"].as_str() {
+        let status = self.data[crate::LOAD_ERROR].as_str().or(self.data["status"].as_str());
+        if let Some(status) = status {
             self.status = status.to_string();
         }
         self.sync_settings();
@@ -1036,30 +1024,6 @@ impl Studio {
                 self.note(crate::open_elevated_logs_folder());
                 Task::none()
             }
-            Message::Search(value) => {
-                self.catalog_search = value;
-                Task::none()
-            }
-            Message::Filter(value) => {
-                self.catalog_filter = value;
-                Task::none()
-            }
-            Message::ToggleCatalog(slug) => {
-                if !self.catalog_selected.remove(&slug) {
-                    self.catalog_selected.insert(slug);
-                }
-                Task::none()
-            }
-            Message::CatalogAdd => {
-                let slugs = self.catalog_selected.iter().cloned().collect();
-                self.apply(crate::add_catalog_rows(slugs, false));
-                Task::none()
-            }
-            Message::CatalogQueue => {
-                let slugs = self.catalog_selected.iter().cloned().collect();
-                self.apply(crate::add_catalog_rows(slugs, true));
-                Task::none()
-            }
             Message::Enqueue(slug) => {
                 self.apply(crate::enqueue_build(slug));
                 Task::none()
@@ -1117,28 +1081,8 @@ impl Studio {
             Message::OpenAddBuild => {
                 let was_splash = self.splash;
                 if self.add_build_text.is_empty() {
-                    let selected = self.catalog_entries().into_iter().find(|entry| {
-                        self.catalog_selected.len() == 1
-                            && self.catalog_selected.contains(&entry.select_slug)
-                            && !entry.blocked
-                            && (entry.source.starts_with("https://")
-                                || entry.source.starts_with("git@"))
-                    });
-                    let (source, reference) = if let Some(entry) = &selected {
-                        (
-                            entry.source.as_str(),
-                            if entry.reference == "latest" {
-                                ""
-                            } else {
-                                entry.reference.as_str()
-                            },
-                        )
-                    } else {
-                        (
-                            self.settings.get("source").map_or("", |s| s.trim()),
-                            self.settings.get("ref").map_or("", |s| s.trim()),
-                        )
-                    };
+                    let setting = |key: &str| self.settings.get(key).map_or("", |s| s.trim());
+                    let (source, reference) = (setting("source"), setting("ref"));
                     self.add_build_text = if source.is_empty() || reference.is_empty() {
                         source.to_owned()
                     } else {
@@ -1541,24 +1485,6 @@ impl Studio {
                         if was_splash {
                             return set_window_mode(false);
                         }
-                    } else if matches!(
-                        key.as_ref(),
-                        iced::keyboard::Key::Character("f") | iced::keyboard::Key::Character("F")
-                    ) {
-                        let was_splash = self.splash;
-                        let page_changed = self.page != Page::Builds;
-                        self.page = Page::Builds;
-                        self.splash = false;
-                        if page_changed {
-                            self.cache_page_frame();
-                        }
-                        if was_splash {
-                            return Task::batch([
-                                set_window_mode(false),
-                                iced::widget::operation::focus(CATALOG_SEARCH_ID),
-                            ]);
-                        }
-                        return iced::widget::operation::focus(CATALOG_SEARCH_ID);
                     }
                 }
                 Task::none()
@@ -1991,7 +1917,7 @@ impl Studio {
         let page = match self.page {
             Page::Benchmarks => self.benchmarks(size),
             Page::Freecam=>self.flight_page(),
-            Page::Builds => self.builds(size),
+            Page::Builds => self.builds(),
             Page::Results => self.results(size),
             Page::Gates => self.gates(),
             Page::Settings => self.settings_page(size),
@@ -2636,119 +2562,46 @@ impl Studio {
         .into()
     }
 
-    fn builds(&self, size: Size) -> Element<'_, Message> {
-        let entries = self.catalog_entries();
-        let visible: Vec<_> = entries
-            .iter()
-            .filter(|entry| self.catalog_visible(entry))
-            .collect();
+    fn builds(&self) -> Element<'_, Message> {
+        let builds = self.data["builds"].as_array().map_or(&[][..], Vec::as_slice);
         let mut rows = column![].spacing(0);
-        if visible.is_empty() {
+        if builds.is_empty() {
             rows = rows.push(
                 container(
-                    text("No builds or catalog entries match this view.").size(CARD_SUB_TEXT),
+                    text("No builds yet. Use + Add Build and paste a repo URL.").size(CARD_SUB_TEXT),
                 )
                 .padding(12)
                 .width(Length::Fill),
             );
         }
-        for entry in &visible {
-            rows = rows.push(self.catalog_row(entry));
+        for card in builds {
+            rows = rows.push(self.build_row(card));
         }
-        let search = text_input("Search builds and catalog", &self.catalog_search)
-            .size(12)
-            .id(CATALOG_SEARCH_ID)
-            .named("Search builds and catalog")
-            .on_input(Message::Search)
-            .width(Length::Fill);
-        let filter = pick_list(
-            vec![
-                "All".to_string(),
-                "Not added".to_string(),
-                "Added".to_string(),
-            ],
-            Some(filter_label(&self.catalog_filter).to_string()),
-            |label: String| Message::Filter(filter_value(&label).into()),
-        )
-        .text_size(SELECT_TEXT)
-        .named("Catalog filter")
-        .style(self.pick_style())
-        .menu_style(self.dropdown_menu_style());
-        let toolbar: Element<_> = if size.width < 1280.0 {
-            column![
-                row![
-                    row![
-                        text("Build Catalog")
-                            .size(CARD_TITLE_TEXT)
-                            .color(self.accent_color()),
-                        text(format!("{}/{}", visible.len(), entries.len()))
-                            .size(CARD_SUB_TEXT)
-                            .color(self.muted_color()),
-                    ]
-                    .spacing(6)
-                    .align_y(iced::Alignment::End),
-                    Space::new().width(Length::Fill),
-                    search,
-                    filter,
-                ]
-                .spacing(6)
-                .align_y(iced::Alignment::Center),
-                row![
-                    self.studio_button(text("Refresh").size(BUTTON_TEXT))
-                        .on_press(Message::Refresh),
-                    self.studio_button(text("+ Add Build").size(BUTTON_TEXT))
-                        .on_press(Message::OpenAddBuild),
-                    self.studio_button(text("Import Local").size(BUTTON_TEXT))
-                        .on_press(Message::ImportLocal(false)),
-                    self.studio_button(text("Add selected").size(BUTTON_TEXT))
-                        .on_press(Message::CatalogAdd),
-                    self.studio_button(text("Add & queue selected").size(BUTTON_TEXT))
-                        .on_press(Message::CatalogQueue),
-                ]
-                .spacing(6),
-            ]
-            .spacing(6)
-            .into()
-        } else {
-            row![
-                row![
-                    text("Build Catalog")
-                        .size(CARD_TITLE_TEXT)
-                        .color(self.accent_color()),
-                    text(format!("{}/{}", visible.len(), entries.len()))
-                        .size(CARD_SUB_TEXT)
-                        .color(self.muted_color()),
-                ]
-                .spacing(6)
-                .align_y(iced::Alignment::End),
-                Space::new().width(Length::Fill),
-                search,
-                filter,
-                self.studio_button(text("Refresh").size(BUTTON_TEXT))
-                    .on_press(Message::Refresh),
-                self.studio_button(text("+ Add Build").size(BUTTON_TEXT))
-                    .on_press(Message::OpenAddBuild),
-                self.studio_button(text("Import Local").size(BUTTON_TEXT))
-                    .on_press(Message::ImportLocal(false)),
-                self.studio_button(text("Add selected").size(BUTTON_TEXT))
-                    .on_press(Message::CatalogAdd),
-                self.studio_button(text("Add & queue selected").size(BUTTON_TEXT))
-                    .on_press(Message::CatalogQueue),
-            ]
-            .spacing(6)
-            .align_y(iced::Alignment::Center)
-            .into()
-        };
-        let catalog = self.card(
+        let toolbar = row![
+            text("Builds")
+                .size(CARD_TITLE_TEXT)
+                .color(self.accent_color()),
+            text(builds.len().to_string())
+                .size(CARD_SUB_TEXT)
+                .color(self.muted_color()),
+            Space::new().width(Length::Fill),
+            self.studio_button(text("+ Add Build").size(BUTTON_TEXT))
+                .on_press(Message::OpenAddBuild),
+            self.studio_button(text("Import Local").size(BUTTON_TEXT))
+                .on_press(Message::ImportLocal(false)),
+        ]
+        .spacing(6)
+        .align_y(iced::Alignment::Center);
+        let list = self.card(
             column![
                 toolbar,
-                self.catalog_columns(),
+                self.build_columns(),
                 scrollable(rows).height(Length::Fill),
             ]
             .spacing(8)
             .height(Length::Fill),
         );
-        let mut page = column![container(catalog).height(Length::Fill).width(Length::Fill)]
+        let mut page = column![container(list).height(Length::Fill).width(Length::Fill)]
             .spacing(12)
             .padding(16)
             .height(Length::Fill);
@@ -2798,9 +2651,8 @@ impl Studio {
         )
     }
 
-    fn catalog_columns(&self) -> Element<'_, Message> {
+    fn build_columns(&self) -> Element<'_, Message> {
         let columns = row![
-            text("").width(28),
             text("BUILD")
                 .size(TABLE_HEAD_TEXT)
                 .color(self.accent_color())
@@ -2813,10 +2665,6 @@ impl Studio {
                 .size(TABLE_HEAD_TEXT)
                 .color(self.accent_color())
                 .width(80),
-            text("GPU")
-                .size(TABLE_HEAD_TEXT)
-                .color(self.accent_color())
-                .width(90),
             text("STATUS")
                 .size(TABLE_HEAD_TEXT)
                 .color(self.accent_color())
@@ -2827,7 +2675,7 @@ impl Studio {
                 .width(Length::FillPortion(2)),
         ]
         .spacing(8);
-        container(columns).max_width(CATALOG_COLUMNS_MAX).into()
+        container(columns).max_width(BUILD_COLUMNS_MAX).into()
     }
 
     fn build_history_card(&self) -> Element<'_, Message> {
@@ -2887,106 +2735,76 @@ impl Studio {
                 .unwrap_or(true)
     }
 
-    fn catalog_row(&self, entry: &CatalogEntry) -> Element<'_, Message> {
-        let select: Element<_> = if !entry.added && !entry.blocked {
-            let slug = entry.select_slug.clone();
-            checkbox(self.catalog_selected.contains(&entry.select_slug))
-                .on_toggle(move |_| Message::ToggleCatalog(slug.clone()))
-                .named(format!("Select {}", entry.name))
-                .into()
-        } else {
-            checkbox(false).named(format!("Select {}", entry.name)).into()
-        };
+    fn build_row(&self, card: &Value) -> Element<'_, Message> {
+        let slug = card["slug"].as_str().unwrap_or("").to_owned();
+        let name = card["name"].as_str().unwrap_or(&slug).to_owned();
+        let source = [&card["source"], &card["path"]]
+            .into_iter()
+            .filter_map(Value::as_str)
+            .find(|text| !text.is_empty())
+            .unwrap_or("-");
+        let blocked = card["blocked"] == true;
         let mut actions = row![].spacing(4);
-        let mut heap = column![];
-        if let Some(card) = &entry.card {
-            let build = card["slug"].as_str().unwrap_or_default().to_owned();
-            let options = ["NVIDIA Auto", "1024 MB", "2048 MB"];
-            let current = match card["nvidia_heap_mb"].as_u64() {
-                Some(1024) => options[1],
-                Some(2048) => options[2],
-                _ => options[0],
-            };
-            heap = heap.push(
-                pick_list(options, Some(current), move |choice| {
-                    Message::HeapProfile(
-                        build.clone(),
-                        match choice {
-                            "1024 MB" => Some(1024),
-                            "2048 MB" => Some(2048),
-                            _ => None,
-                        },
-                    )
-                })
-                .named(format!("NVIDIA heap for {}", entry.name))
-                .text_size(12)
-                .style(self.pick_style())
-                .menu_style(self.dropdown_menu_style()),
-            );
-            let slug = card["slug"].as_str().unwrap_or("").to_string();
-            if !entry.blocked {
-                if card["needsLauncherRepair"] == true {
-                    actions = actions.push(
-                        self.studio_button(text("Repair launcher").size(BUTTON_TEXT))
-                            .on_press(Message::Build(slug.clone())),
-                    );
-                }
-                if entry.can_run {
-                    actions = actions.push(
-                        self.studio_button(text("Run").size(BUTTON_TEXT))
-                            .on_press(Message::RunBuild(slug.clone())),
-                    );
-                    if !card["queued"].as_bool().unwrap_or(false) {
-                        actions = actions.push(
-                            self.studio_button(text("Queue").size(BUTTON_TEXT))
-                                .on_press(Message::Enqueue(slug.clone())),
-                        );
-                    }
-                } else {
-                    actions = actions.push(
-                        self.studio_button(text("Build").size(BUTTON_TEXT))
-                            .on_press(Message::Build(slug.clone())),
-                    );
-                }
+        let options = ["NVIDIA Auto", "1024 MB", "2048 MB"];
+        let current = match card["nvidia_heap_mb"].as_u64() {
+            Some(1024) => options[1],
+            Some(2048) => options[2],
+            _ => options[0],
+        };
+        let build = slug.clone();
+        let heap = pick_list(options, Some(current), move |choice| {
+            Message::HeapProfile(
+                build.clone(),
+                match choice {
+                    "1024 MB" => Some(1024),
+                    "2048 MB" => Some(2048),
+                    _ => None,
+                },
+            )
+        })
+        .named(format!("NVIDIA heap for {name}"))
+        .text_size(12)
+        .style(self.pick_style())
+        .menu_style(self.dropdown_menu_style());
+        let action = |label: &'static str, message: Message| {
+            self.studio_button(text(label).size(BUTTON_TEXT))
+                .on_press(message)
+        };
+        if !blocked {
+            if card["needsLauncherRepair"] == true {
+                actions = actions.push(action("Repair launcher", Message::Build(slug.clone())));
             }
-            actions = actions
-                .push(
-                    self.studio_button(text("Folder").size(BUTTON_TEXT))
-                        .on_press(Message::OpenBuild(slug.clone())),
-                )
-                .push(
-                    self.studio_button(text("Delete").size(BUTTON_TEXT))
-                        .on_press(Message::DeleteBuild(slug)),
-                );
-        } else if entry.added {
-            actions = actions.push(
-                self.studio_button(text("Delete").size(BUTTON_TEXT))
-                    .on_press(Message::DeleteBuild(entry.select_slug.clone())),
-            );
-        } else {
-            actions = actions.push(text("-").size(12));
+            if build_has_exe(card) {
+                actions = actions.push(action("Run", Message::RunBuild(slug.clone())));
+                if card["queued"] != true {
+                    actions = actions.push(action("Queue", Message::Enqueue(slug.clone())));
+                }
+            } else {
+                actions = actions.push(action("Build", Message::Build(slug.clone())));
+            }
         }
+        actions = actions
+            .push(action("Folder", Message::OpenBuild(slug.clone())))
+            .push(action("Delete", Message::DeleteBuild(slug.clone())));
         let columns = container(
             row![
-                container(select).width(28),
                 column![
-                    text(entry.name.clone()).size(14),
-                    text(entry.slug.clone()).size(12),
+                    text(name).size(14),
+                    text(slug).size(12),
                     heap,
                 ]
                 .width(Length::FillPortion(2)),
-                text(ellipsize(&entry.source, 42))
+                text(ellipsize(source, 42))
                     .size(CARD_SUB_TEXT)
                     .width(Length::FillPortion(3)),
-                text(short_ref(&entry.reference)).size(12).width(80),
-                text(entry.gpu.clone()).size(12).width(90),
-                text(entry.status.clone()).size(CARD_SUB_TEXT).width(110),
+                text(short_ref(card["revision"].as_str().unwrap_or("latest"))).size(12).width(80),
+                text(build_status(card)).size(CARD_SUB_TEXT).width(110),
                 actions.width(Length::FillPortion(2)).wrap(),
             ]
             .spacing(8)
             .align_y(iced::Alignment::Center),
         )
-        .max_width(CATALOG_COLUMNS_MAX);
+        .max_width(BUILD_COLUMNS_MAX);
         container(columns)
         .padding([8, 4])
         .width(Length::Fill)
@@ -4953,41 +4771,6 @@ impl Studio {
             .find(|run| run["id"].as_str() == Some(self.baseline_id.as_str()))
     }
 
-    fn catalog_entries(&self) -> Vec<CatalogEntry> {
-        merge_catalog(
-            self.data["catalog"]
-                .as_array()
-                .map(Vec::as_slice)
-                .unwrap_or(&[]),
-            self.data["builds"]
-                .as_array()
-                .map(Vec::as_slice)
-                .unwrap_or(&[]),
-        )
-    }
-
-    fn catalog_visible(&self, entry: &CatalogEntry) -> bool {
-        if self.catalog_filter == "added" && !entry.added {
-            return false;
-        }
-        if self.catalog_filter == "not-added" && entry.added {
-            return false;
-        }
-        let query = self.catalog_search.to_ascii_lowercase();
-        if query.is_empty() {
-            return true;
-        }
-        [
-            &entry.name,
-            &entry.slug,
-            &entry.source,
-            &entry.reference,
-            &entry.gpu,
-        ]
-        .into_iter()
-        .any(|value| value.to_ascii_lowercase().contains(&query))
-    }
-
     fn cache_art(&mut self) {
         self.art.clear();
         self.icons.clear();
@@ -5253,21 +5036,6 @@ impl Studio {
     }
 }
 
-#[derive(Clone)]
-struct CatalogEntry {
-    select_slug: String,
-    slug: String,
-    name: String,
-    source: String,
-    reference: String,
-    gpu: String,
-    status: String,
-    added: bool,
-    blocked: bool,
-    can_run: bool,
-    card: Option<Value>,
-}
-
 struct Pair {
     label: &'static str,
     actual: f64,
@@ -5294,95 +5062,6 @@ fn queue_columns<'a>(mark: &'a str, cells: [String; 5]) -> container::Container<
         );
     }
     container(line).max_width(QUEUE_COLUMNS_MAX)
-}
-
-fn merge_catalog(catalog: &[Value], builds: &[Value]) -> Vec<CatalogEntry> {
-    let mut used = HashSet::new();
-    let mut rows = Vec::new();
-    for row in catalog {
-        let slug = row["slug"].as_str().unwrap_or("").to_string();
-        let card = builds
-            .iter()
-            .find(|card| {
-                card["slug"]
-                    .as_str()
-                    .unwrap_or("")
-                    .eq_ignore_ascii_case(&slug)
-            })
-            .cloned();
-        if card.is_some() {
-            used.insert(slug.to_ascii_lowercase());
-        }
-        rows.push(catalog_entry(Some(row), card.as_ref()));
-    }
-    for card in builds {
-        let slug = card["slug"].as_str().unwrap_or("").to_ascii_lowercase();
-        if !slug.is_empty() && used.contains(&slug) {
-            continue;
-        }
-        rows.push(catalog_entry(None, Some(card)));
-    }
-    rows
-}
-
-fn catalog_entry(row: Option<&Value>, card: Option<&Value>) -> CatalogEntry {
-    let slug = card
-        .and_then(|card| card["slug"].as_str())
-        .or_else(|| row.and_then(|row| row["slug"].as_str()))
-        .unwrap_or("")
-        .to_string();
-    let select_slug = row
-        .and_then(|row| row["slug"].as_str())
-        .unwrap_or(&slug)
-        .to_string();
-    let name = card
-        .and_then(|card| card["name"].as_str())
-        .or_else(|| row.and_then(|row| row["name"].as_str()))
-        .unwrap_or(&slug)
-        .to_string();
-    let blocked = card
-        .and_then(|card| card["blocked"].as_bool())
-        .unwrap_or(false)
-        || row
-            .and_then(|row| row["blocked"].as_bool())
-            .unwrap_or(false);
-    let added = row.and_then(|row| row["added"].as_bool()).unwrap_or(false) || card.is_some();
-    let can_run = card.is_some_and(build_has_exe) && !blocked;
-    let status = if blocked {
-        "Blocked · unsafe".into()
-    } else if let Some(card) = card {
-        build_status(card)
-    } else if added {
-        "Added".into()
-    } else {
-        "Available".into()
-    };
-    let source = row
-        .and_then(|row| row["source"].as_str())
-        .filter(|s| !s.is_empty())
-        .or_else(|| card.and_then(|card| card["path"].as_str()))
-        .unwrap_or("-")
-        .to_string();
-    CatalogEntry {
-        select_slug,
-        slug,
-        name,
-        source,
-        reference: row
-            .and_then(|row| row["ref"].as_str())
-            .or_else(|| card.and_then(|card| card["revision"].as_str()))
-            .unwrap_or("latest")
-            .to_string(),
-        gpu: row
-            .and_then(|row| row["gpu"].as_str())
-            .unwrap_or("?")
-            .to_string(),
-        status,
-        added,
-        blocked,
-        can_run,
-        card: card.cloned(),
-    }
 }
 
 fn build_has_exe(card: &Value) -> bool {
@@ -5588,22 +5267,6 @@ fn moonrise_orbit_crop(
         && banner == Some("peek")
 }
 
-fn filter_label(value: &str) -> &'static str {
-    match value {
-        "not-added" => "Not added",
-        "added" => "Added",
-        _ => "All",
-    }
-}
-
-fn filter_value(label: &str) -> &'static str {
-    match label {
-        "Not added" => "not-added",
-        "Added" => "added",
-        _ => "all",
-    }
-}
-
 // Keep theme hues, but bound luminance on opaque surfaces so even a custom
 // wallpaper cannot wash out reading text. Mix in linear light.
 fn contrast_color(key: &str, color: Color) -> Color {
@@ -5708,30 +5371,14 @@ fn theme_banner(theme: &Value) -> Option<(&'static str, Option<Rectangle<u32>>)>
         Value::String(banner) if banner == "peek" => {
             Some(("studio-art/Dora-Moonrise/peek.png", None))
         }
-        Value::String(banner) if matches!(banner.as_str(), "crimson" | "emerald") => {
-            let path = if banner == "crimson" {
-                "studio-art/crimson-header.png"
-            } else {
-                "studio-art/emerald-header.png"
-            };
-            // Both paintings put their focal points along the same 210px horizon.
-            Some((
-                path,
-                Some(Rectangle {
-                    x: 0,
-                    y: 257,
-                    width: 2172,
-                    height: 210,
-                }),
-            ))
-        }
-        Value::String(banner) if banner == "dora-dark" => Some((
-            "studio-art/sheet.png",
+        // The painting's focal points sit along this 210px horizon.
+        Value::String(banner) if banner == "emerald" => Some((
+            "studio-art/emerald-header.png",
             Some(Rectangle {
-                x: 85,
-                y: 236,
-                width: 633,
-                height: 344,
+                x: 0,
+                y: 257,
+                width: 2172,
+                height: 210,
             }),
         )),
         Value::Array(pair) if pair.len() == 2 => {
@@ -7476,7 +7123,7 @@ mod tests {
     fn illustrated_navigation_packs_include_freecam() {
         let packs = crate::studio_themes();
         let themed: Vec<_> = packs.iter().filter(|pack| pack["pages"]["builds"]["icon"].is_string()).collect();
-        assert!(themed.len() >= 2);
+        assert!(!themed.is_empty());
         for pack in themed {
             let key = pack["pages"]["freecam"]["icon"].as_str().unwrap();
             assert!(load_theme_svg(pack, Page::Freecam).is_some() && theme_asset_is_svg(pack,key)
@@ -7586,21 +7233,19 @@ mod tests {
 
     #[test]
     fn panoramic_headers_fit_beside_the_title_and_refresh_button() {
-        for banner in ["crimson", "emerald"] {
-            let handle = load_banner_handle(&json!({"banner":banner})).unwrap();
-            assert_eq!(handle_pixels(&handle), Some((2172, 210)));
-            let aspect = header_aspect(&handle);
-            for size in [
-                Size::new(1080., 700.),
-                Size::new(1920., 1080.),
-                Size::new(2560., 1440.),
-            ] {
-                let available = header_main_width(size) - HEADER_REFRESH_INSET;
-                let height = scenery_header_height(size, aspect);
-                let (w, h) = panorama_size(aspect, height, available);
-                assert!(w + 248.0 <= available + 0.1 && h <= height);
-                assert!(w >= 430.0 && h >= 85.0);
-            }
+        let handle = load_banner_handle(&json!({"banner":"emerald"})).unwrap();
+        assert_eq!(handle_pixels(&handle), Some((2172, 210)));
+        let aspect = header_aspect(&handle);
+        for size in [
+            Size::new(1080., 700.),
+            Size::new(1920., 1080.),
+            Size::new(2560., 1440.),
+        ] {
+            let available = header_main_width(size) - HEADER_REFRESH_INSET;
+            let height = scenery_header_height(size, aspect);
+            let (w, h) = panorama_size(aspect, height, available);
+            assert!(w + 248.0 <= available + 0.1 && h <= height);
+            assert!(w >= 430.0 && h >= 85.0);
         }
     }
 
@@ -7699,8 +7344,8 @@ mod tests {
             let pack = packs.iter().find(|pack| pack["id"] == id).unwrap();
             theme_app_icon(pack).unwrap()
         };
-        assert_eq!(icon("crimson").dimensions(), (256, 256));
-        assert_ne!(icon("crimson"), icon("nebula"));
+        assert_eq!(icon("dora-moonrise").dimensions(), (256, 256));
+        assert_ne!(icon("dora-moonrise"), icon("nebula"));
     }
 
     #[test]
@@ -7759,12 +7404,10 @@ mod tests {
 
     #[test]
     fn bundled_banners_crop_from_the_shared_sheet() {
-        let vice = json!({"banner": [0, 151]});
-        let (path, crop) = theme_banner(&vice).unwrap();
+        let nebula = json!({"banner": [436, 571]});
+        let (path, crop) = theme_banner(&nebula).unwrap();
         assert_eq!(path, "studio-art/banners.png");
-        assert_eq!(crop.unwrap().height, 151);
-        let dark = json!({"banner": "dora-dark"});
-        assert_eq!(theme_banner(&dark).unwrap().0, "studio-art/sheet.png");
+        assert_eq!(crop.unwrap().height, 135);
         let moonrise = json!({"banner": "peek"});
         assert_eq!(
             theme_banner(&moonrise).unwrap().0,
@@ -7777,16 +7420,16 @@ mod tests {
         let nova = json!({"id": "nova-blue", "vars": {"--bg-base": "#040B18"}});
         assert!(theme_banner(&nova).is_none());
         assert!(nova["backgroundImageData"].as_str().is_none());
-        let vice = json!({
-            "id": "vice-city",
-            "backgroundImageData": "studio-art/vice-city.png",
-            "banner": [0, 151]
+        let nebula = json!({
+            "id": "nebula",
+            "backgroundImageData": "studio-art/nebula.png",
+            "banner": [436, 571]
         });
         assert_eq!(
-            vice["backgroundImageData"].as_str(),
-            Some("studio-art/vice-city.png")
+            nebula["backgroundImageData"].as_str(),
+            Some("studio-art/nebula.png")
         );
-        assert_eq!(theme_banner(&vice).unwrap().0, "studio-art/banners.png");
+        assert_eq!(theme_banner(&nebula).unwrap().0, "studio-art/banners.png");
     }
 
     #[test]
@@ -7836,27 +7479,6 @@ mod tests {
     }
 
     #[test]
-    fn catalog_merge_keeps_installed_build_status() {
-        let catalog = vec![
-            json!({"slug":"vodka","name":"vodka","source":"https://example","ref":"latest","gpu":"NVIDIA","added":false}),
-        ];
-        let builds = vec![
-            json!({"slug":"vodka","name":"vodka","revision":"latest","path":"/tmp/vodka.exe","status":"INSTALLED","installed":true,"queued":false,"blocked":false}),
-        ];
-        let rows = merge_catalog(&catalog, &builds);
-        assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].status, "Installed");
-        assert!(rows[0].can_run);
-    }
-
-    #[test]
-    fn catalog_filter_labels_match_the_old_menu() {
-        assert_eq!(filter_label("all"), "All");
-        assert_eq!(filter_value("Not added"), "not-added");
-        assert_eq!(filter_value("Added"), "added");
-    }
-
-    #[test]
     fn comparison_pairs_keep_baseline_reference() {
         let run = json!({"avgFps":112.0,"low1Fps":86.0,"low01Fps":70.0});
         let baseline = json!({"avgFps":83.0,"low1Fps":62.0,"low01Fps":51.0});
@@ -7903,29 +7525,16 @@ mod tests {
     }
 
     #[test]
-    fn crimson_splash_uses_the_crest() {
-        let theme = crate::studio_themes()
-            .into_iter()
-            .find(|t| t["id"] == "crimson")
-            .unwrap();
-        assert_eq!(theme["splash"], "crest");
-        assert_eq!(theme["splash"], theme["logo"]);
-        let splash = load_theme_handle(&theme, "splash").unwrap();
-        let (width, height) = handle_pixels(&splash).unwrap();
-        assert_eq!(width, height);
-    }
-
-    #[test]
-    fn crimson_cards_keep_the_pack_panel_alpha_and_frame() {
+    fn pack_cards_keep_the_panel_alpha_and_frame() {
         let panel = parse_color("#241F1Bbb").unwrap();
         assert!((panel.a - 0.733).abs() < 0.01);
-        let crimson = json!({
-            "id": "crimson",
+        let framed = json!({
+            "id": "framed",
             "frame": "frame",
             "pages": {"settings": {"icon": "settings"}}
         });
         assert_eq!(
-            theme_frame_name(&crimson, "settings").as_deref(),
+            theme_frame_name(&framed, "settings").as_deref(),
             Some("frame")
         );
         let moonrise = json!({"id": "dora-moonrise"});
@@ -7936,10 +7545,10 @@ mod tests {
     #[test]
     fn header_fade_skips_dora_unless_the_pack_asks() {
         assert!(!header_fade_enabled("dora-moonrise", None, None));
-        assert!(header_fade_enabled("crimson", None, None));
-        assert!(!header_fade_enabled("crimson", Some(false), None));
+        assert!(header_fade_enabled("nebula", None, None));
+        assert!(!header_fade_enabled("nebula", Some(false), None));
         assert!(header_fade_enabled("dora-moonrise", Some(true), None));
-        assert!(!header_fade_enabled("crimson", Some(true), Some(false)));
+        assert!(!header_fade_enabled("nebula", Some(true), Some(false)));
     }
 
     #[test]
